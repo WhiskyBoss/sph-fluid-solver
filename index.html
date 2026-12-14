@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SPH 粒子流體求解器 SPH Fluid Solver</title>
+<style>
+:root{--bg:#071018;--panel:#0e1c2b;--panel2:#0b1622;--ink:#e8f2f8;--mut:#93aec4;--acc:#22d3ee;--acc2:#fbbf24;--bad:#f87171;--ok:#34d399;--line:#1d3a52}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;background:radial-gradient(1000px 500px at 80% -10%,#0d3550,var(--bg));color:var(--ink)}
+header{padding:22px 18px 8px;max-width:1180px;margin:auto}h1{margin:0;font-size:clamp(22px,4vw,34px)}h1 small{display:block;font-size:14px;color:var(--acc);letter-spacing:.12em;margin-top:4px}
+.sub{color:var(--mut);line-height:1.65;max-width:900px}
+main{max-width:1180px;margin:auto;padding:12px 18px 30px;display:grid;grid-template-columns:320px 1fr;gap:16px}
+@media(max-width:820px){main{grid-template-columns:1fr}}
+.card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.card h2{margin:0 0 12px;font-size:17px}.card h3{margin:16px 0 8px;font-size:14px;color:var(--acc)}
+label{display:block;font-size:13px;color:var(--mut);margin:12px 0 4px}label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}select{width:100%;padding:9px;border-radius:9px;background:#08131f;color:var(--ink);border:1px solid var(--line)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}button{cursor:pointer;border:1px solid var(--line);background:#12304a;color:var(--ink);padding:8px 12px;border-radius:999px;font-size:13px}button:hover,button.on{background:var(--acc);color:#03252e;border-color:var(--acc);font-weight:700}
+canvas{width:100%;height:auto;display:block;background:linear-gradient(180deg,#0a1a2c,#06101c);border:1px solid var(--line);border-radius:12px;touch-action:none}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px;margin-top:12px}
+.stat{background:#08131f;border:1px solid var(--line);border-radius:12px;padding:10px}.stat span{display:block;font-size:12px;color:var(--mut)}.stat strong{font-size:18px;font-variant-numeric:tabular-nums}.stat em{display:block;font-style:normal;font-size:11px;color:var(--mut);margin-top:2px}
+.note{color:var(--mut);font-size:13px;line-height:1.7}.note code{color:var(--acc2)}
+.warn{border-left:4px solid var(--acc2);padding:8px 12px;background:rgba(251,191,36,.08);border-radius:0 10px 10px 0;font-size:13px;line-height:1.65;margin-top:14px}
+footer{max-width:1180px;margin:auto;padding:0 18px 34px;color:var(--mut);font-size:12.5px;line-height:1.7}
+.eq{font-family:Georgia,serif;font-size:14.5px;background:#08131f;border:1px solid var(--line);border-radius:10px;padding:10px 12px;overflow-x:auto;white-space:nowrap;line-height:1.9}
+</style>
+</head>
+<body>
+<header>
+<h1>SPH 粒子流體求解器<small>SPH FLUID SOLVER · SMOOTHED PARTICLE HYDRODYNAMICS</small></h1>
+<p class="sub">光滑粒子流體動力學即時模擬：每個粒子攜帶質量與速度，以核函數加權鄰居粒子求密度（density summation）、弱可壓縮狀態方程求壓力，再加上 Monaghan 人工黏性與空間雜湊（spatial hash）鄰居搜尋。預設為經典潰壩（dam-break）問題。可用滑鼠在畫布上拖曳攪動水體。</p>
+</header>
+<main>
+<section class="card">
+<h2>控制</h2>
+<div class="btns" id="layouts">
+<button data-layout="dam" class="on">潰壩</button>
+<button data-layout="column">中央水柱</button>
+<button data-layout="pool">靜水池</button>
+<button data-layout="wave">斜面波浪</button>
+</div>
+<div class="btns">
+<button id="playBtn" class="on">⏸ 暫停</button>
+<button id="stepBtn">單步</button>
+<button id="resetBtn">↺ 重置</button>
+</div>
+<label>粒子數（上限 1500）<b id="countVal"></b></label>
+<input id="count" type="range" min="250" max="1400" step="50" value="700">
+<label>狀態方程剛性 k（聲速 c=√k）<b id="kVal"></b></label>
+<input id="k" type="range" min="80" max="900" step="20" value="300">
+<label>人工黏性 α（Monaghan）<b id="alphaVal"></b></label>
+<input id="alpha" type="range" min="0" max="0.5" step="0.02" value="0.12">
+<label>物理黏性 ν（×10⁻³ m²/s）<b id="nuVal"></b></label>
+<input id="nu" type="range" min="0" max="20" step="0.5" value="2">
+<label>重力 g（m/s²）<b id="gVal"></b></label>
+<input id="grav" type="range" min="0" max="25" step="0.01" value="9.81">
+<label>播放速度<b id="speedVal"></b></label>
+<input id="speed" type="range" min="0.2" max="2" step="0.1" value="0.8">
+<h3>著色方式</h3>
+<select id="colorMode">
+<option value="speed" selected>速度大小</option>
+<option value="pressure">壓力</option>
+<option value="density">密度偏差</option>
+</select>
+<p class="note">剛性 k 越大流體越接近不可壓縮，但 CFL 條件使時間步越小；人工黏性 α 抑制粒子穿透與數值振盪，過大則流動變黏滯。粒子數改變後自動重置。</p>
+<div class="warn">教學模型（示意）：弱可壓縮 SPH、簡化壁面斥力與壓力截斷（p ≥ 0）皆為近似；密度在自由表面系統性偏低，結果不適合工程定量設計。</div>
+</section>
+<section>
+<div class="card">
+<h2>水槽 <span style="color:var(--mut);font-size:13px">1.6 m × 0.9 m · 拖曳攪動</span></h2>
+<canvas id="view" width="880" height="495"></canvas>
+<div class="stats">
+<div class="stat"><span>模擬時間</span><strong id="sTime">0.00 s</strong><em id="sSteps"></em></div>
+<div class="stat"><span>粒子數</span><strong id="sN">–</strong><em id="sH"></em></div>
+<div class="stat"><span>波前位置</span><strong id="sFront">–</strong><em>最右粒子 x</em></div>
+<div class="stat"><span>質心 x</span><strong id="sCom">–</strong><em>潰壩時右移</em></div>
+<div class="stat"><span>最大速度</span><strong id="sVmax">–</strong><em>m/s</em></div>
+<div class="stat"><span>平均密度偏差</span><strong id="sRho">–</strong><em>|ρ−ρ₀|/ρ₀</em></div>
+<div class="stat"><span>動能</span><strong id="sKe">–</strong><em>J（單位厚度）</em></div>
+<div class="stat"><span>時間步 dt</span><strong id="sDt">–</strong><em>CFL 條件</em></div>
+</div>
+</div>
+<div class="card" style="margin-top:16px">
+<h2>方程式</h2>
+<div class="eq">
+ρ<sub>i</sub> = Σ<sub>j</sub> m<sub>j</sub> W<sub>poly6</sub>(r<sub>ij</sub>,h)，&nbsp; p<sub>i</sub> = k(ρ<sub>i</sub>−ρ<sub>0</sub>)<br>
+a<sub>i</sub> = −Σ<sub>j</sub> m<sub>j</sub>(p<sub>i</sub>/ρ<sub>i</sub>² + p<sub>j</sub>/ρ<sub>j</sub>² + Π<sub>ij</sub>)∇W<sub>spiky</sub> + νΣ<sub>j</sub>(m<sub>j</sub>/ρ<sub>j</sub>)(v<sub>j</sub>−v<sub>i</sub>)∇²W<sub>visc</sub> + g
+</div>
+<p class="note">二維核函數（支撐半徑 h）：W<sub>poly6</sub> = 4(h²−r²)³/(πh⁸)，W<sub>spiky</sub> = 10(h−r)³/(πh⁵)，∇²W<sub>visc</sub> = 40(h−r)/(πh⁵)，皆在 r ≥ h 時為零且積分為 1。人工黏性 Π<sub>ij</sub> 僅在粒子互相接近（v<sub>ij</sub>·r<sub>ij</sub> &lt; 0）時作用。鄰居搜尋以邊長 h 的空間雜湊格只檢查 3×3 鄰格，複雜度約 O(N)。初始粒子質量經校準使內部平均密度等於 ρ₀ = 1000 kg/m³。</p>
+</div>
+</section>
+</main>
+<footer>免責聲明：本頁為非營利教育用途之教學模型與近似模擬（示意），僅供學習 SPH 數值方法；弱可壓縮假設、核函數截斷與簡化邊界使結果與真實流場有系統性差異，不構成工程設計或安全評估依據。</footer>
+<script>
+(function(){
+"use strict";
+var PI=Math.PI,MAX_PARTICLES=1500;
+function kernelPoly6(r,h){if(r>=h)return 0;var q=h*h-r*r;return 4/(PI*Math.pow(h,8))*q*q*q;}
+function kernelSpiky(r,h){if(r>=h)return 0;var q=h-r;return 10/(PI*Math.pow(h,5))*q*q*q;}
+function gradSpikyMag(r,h){if(r>=h||r===0)return 0;var q=h-r;return -30/(PI*Math.pow(h,5))*q*q;}
+function lapVisc(r,h){if(r>=h)return 0;return 40/(PI*Math.pow(h,5))*(h-r);}
+function pressureEOS(rho,k,rho0){return Math.max(0,k*(rho-rho0));}
+/* Spatial hash neighbour search: cell size = h, scan 3x3 cells. */
+function buildHash(x,y,n,cell){
+  var map=new Map();
+  for(var i=0;i<n;i++){
+    var key=Math.floor(x[i]/cell)*100003+Math.floor(y[i]/cell);
+    var arr=map.get(key);if(!arr){arr=[];map.set(key,arr);}arr.push(i);
+  }
+  return map;
+}
+function findNeighbors(x,y,n,h){
+  var map=buildHash(x,y,n,h),lists=new Array(n),h2=h*h;
+  for(var i=0;i<n;i++){
+    var cx=Math.floor(x[i]/h),cy=Math.floor(y[i]/h),list=[];
+    for(var a=-1;a<=1;a++)for(var b=-1;b<=1;b++){
+      var arr=map.get((cx+a)*100003+(cy+b));if(!arr)continue;
+      for(var t=0;t<arr.length;t++){var j=arr[t];if(j===i)continue;
+        var dx=x[i]-x[j],dy=y[i]-y[j];
+        if(dx*dx+dy*dy<h2)list.push(j);}
+    }
+    lists[i]=list;
+  }
+  return lists;
+}
+function createSPH(o){
+  o=o||{};
+  var W=o.width||1.6,H=o.height||0.9,layout=o.layout||"dam";
+  var target=Math.max(10,Math.min(o.count||700,MAX_PARTICLES));
+  var region;
+  if(layout==="pool")region={x0:0.02,y0:0,w:W-0.04,h:0.34};
+  else if(layout==="column")region={x0:W/2-0.16,y0:0.25,w:0.32,h:0.55};
+  else if(layout==="wave")region={x0:0.02,y0:0,w:W-0.04,h:0.34};
+  else region={x0:0,y0:0,w:o.damW||0.55,h:o.damH||0.65};
+  var dx=Math.sqrt(region.w*region.h/target);
+  var nx=Math.max(4,Math.round(region.w/dx)),ny=Math.max(4,Math.round(region.h/dx));
+  var pts=[];
+  for(var j=0;j<ny;j++)for(var i=0;i<nx;i++){
+    var px=region.x0+(i+0.5)*dx,py=region.y0+(j+0.5)*dx;
+    if(layout==="wave"&&py>0.16+0.30*(1-px/W))continue;
+    pts.push([px,py]);
+  }
+  var n=Math.min(pts.length,MAX_PARTICLES),h=2.2*dx,rho0=o.rho0||1000;
+  var x=new Float64Array(n),y=new Float64Array(n),vx=new Float64Array(n),vy=new Float64Array(n);
+  var rho=new Float64Array(n),p=new Float64Array(n),ax=new Float64Array(n),ay=new Float64Array(n);
+  for(var q=0;q<n;q++){x[q]=pts[q][0];y[q]=pts[q][1];}
+  var sim={n:n,width:W,height:H,layout:layout,dx:dx,h:h,rho0:rho0,m:rho0*dx*dx,
+    x:x,y:y,vx:vx,vy:vy,rho:rho,p:p,ax:ax,ay:ay,
+    k:o.k||300,alpha:(o.alpha!==undefined?o.alpha:0.12),
+    nu:(o.nu!==undefined?o.nu:0.002),g:(o.g!==undefined?o.g:9.81),
+    time:0,steps:0,region:region};
+  var cPoly=4/(PI*Math.pow(h,8)),cGrad=-30/(PI*Math.pow(h,5)),cLap=40/(PI*Math.pow(h,5));
+  var h2=h*h;
+  sim.computeDensity=function(lists){
+    var self=kernelPoly6(0,h);
+    for(var i=0;i<n;i++){
+      var s=self,list=lists[i];
+      for(var t=0;t<list.length;t++){var j=list[t];
+        var ddx=x[i]-x[j],ddy=y[i]-y[j],r2=ddx*ddx+ddy*ddy,q=h2-r2;
+        s+=cPoly*q*q*q;}
+      rho[i]=sim.m*s;p[i]=pressureEOS(rho[i],sim.k,rho0);
+    }
+  };
+  // calibrate particle mass: interior mean density -> rho0
+  var lists0=findNeighbors(x,y,n,h);sim.computeDensity(lists0);
+  var sum=0,cnt=0;
+  for(var c=0;c<n;c++){
+    if(x[c]>region.x0+h&&y[c]>region.y0+h&&x[c]<region.x0+region.w-h&&y[c]<region.y0+region.h-h){
+      sum+=rho[c];cnt++;}
+  }
+  if(cnt>0)sim.m*=rho0/(sum/cnt);
+  sim.computeDensity(lists0);
+  sim.suggestedDt=function(){
+    var vmax=0;
+    for(var i=0;i<n;i++){var v=Math.sqrt(vx[i]*vx[i]+vy[i]*vy[i]);if(v>vmax)vmax=v;}
+    return Math.min(0.002,0.35*h/(Math.sqrt(sim.k)+vmax+0.5));
+  };
+  sim.step=function(dt){
+    var lists=findNeighbors(x,y,n,h);
+    sim.computeDensity(lists);
+    var cs=Math.sqrt(sim.k),kw=400;
+    for(var i=0;i<n;i++){
+      var axi=0,ayi=-sim.g,pi_rho2=p[i]/(rho[i]*rho[i]),list=lists[i];
+      for(var t=0;t<list.length;t++){
+        var j=list[t],dxij=x[i]-x[j],dyij=y[i]-y[j];
+        var r2=dxij*dxij+dyij*dyij,r=Math.sqrt(r2)||1e-9;
+        var dW=cGrad*(h-r)*(h-r),gwx=dW*dxij/r,gwy=dW*dyij/r;
+        var coeff=-(pi_rho2+p[j]/(rho[j]*rho[j]));
+        var vxij=vx[i]-vx[j],vyij=vy[i]-vy[j],vr=vxij*dxij+vyij*dyij;
+        if(vr<0&&sim.alpha>0){
+          var mu=h*vr/(r2+0.01*h2);
+          coeff-=(-sim.alpha*cs*mu)/(0.5*(rho[i]+rho[j]));
+        }
+        axi+=sim.m*coeff*gwx;ayi+=sim.m*coeff*gwy;
+        var vis=sim.nu*sim.m/rho[j]*cLap*(h-r);
+        axi+=vis*(vx[j]-vx[i]);ayi+=vis*(vy[j]-vy[i]);
+      }
+      var range=dx;
+      if(x[i]<range){var d1=1-x[i]/range;axi+=kw*d1*d1;}
+      if(x[i]>W-range){var d2=1-(W-x[i])/range;axi-=kw*d2*d2;}
+      if(y[i]<range){var d3=1-y[i]/range;ayi+=kw*d3*d3;}
+      if(y[i]>H-range){var d4=1-(H-y[i])/range;ayi-=kw*d4*d4;}
+      ax[i]=axi;ay[i]=ayi;
+    }
+    var rp=dx*0.4;
+    for(var s2=0;s2<n;s2++){
+      vx[s2]+=ax[s2]*dt;vy[s2]+=ay[s2]*dt;
+      x[s2]+=vx[s2]*dt;y[s2]+=vy[s2]*dt;
+      if(x[s2]<rp){x[s2]=rp;vx[s2]=Math.abs(vx[s2])*0.3;}
+      if(x[s2]>W-rp){x[s2]=W-rp;vx[s2]=-Math.abs(vx[s2])*0.3;}
+      if(y[s2]<rp){y[s2]=rp;vy[s2]=Math.abs(vy[s2])*0.3;vx[s2]*=0.98;}
+      if(y[s2]>H-rp){y[s2]=H-rp;vy[s2]=-Math.abs(vy[s2])*0.3;}
+    }
+    sim.time+=dt;sim.steps++;
+  };
+  sim.stats=function(){
+    var cx=0,cy=0,front=0,top=0,ke=0,vmax=0,rd=0;
+    for(var i=0;i<n;i++){cx+=x[i];cy+=y[i];
+      if(x[i]>front)front=x[i];if(y[i]>top)top=y[i];
+      var v2=vx[i]*vx[i]+vy[i]*vy[i];ke+=0.5*sim.m*v2;
+      var v=Math.sqrt(v2);if(v>vmax)vmax=v;
+      rd+=Math.abs(rho[i]-rho0)/rho0;}
+    return {comX:cx/n,comY:cy/n,front:front,top:top,ke:ke,vmax:vmax,
+      meanRhoDev:rd/n,time:sim.time,n:n};
+  };
+  return sim;
+}
+/* ---------- UI ---------- */
+function $(id){return document.getElementById(id);}
+var state={sim:null,playing:true,layout:"dam",dt:0};
+function readParams(){
+  return {layout:state.layout,count:parseInt($("count").value,10),
+    k:parseFloat($("k").value),alpha:parseFloat($("alpha").value),
+    nu:parseFloat($("nu").value)/1000,g:parseFloat($("grav").value)};
+}
+function reset(){state.sim=createSPH(readParams());state.dt=state.sim.suggestedDt();draw();showStats();}
+function syncLabels(){
+  $("countVal").textContent=$("count").value;
+  $("kVal").textContent=$("k").value+"（c≈"+Math.sqrt(parseFloat($("k").value)).toFixed(0)+" m/s）";
+  $("alphaVal").textContent=parseFloat($("alpha").value).toFixed(2);
+  $("nuVal").textContent=parseFloat($("nu").value).toFixed(1);
+  $("gVal").textContent=parseFloat($("grav").value).toFixed(1);
+  $("speedVal").textContent=parseFloat($("speed").value).toFixed(1)+"×";
+}
+function applyLive(){
+  if(!state.sim)return;
+  state.sim.k=parseFloat($("k").value);
+  state.sim.alpha=parseFloat($("alpha").value);
+  state.sim.nu=parseFloat($("nu").value)/1000;
+  state.sim.g=parseFloat($("grav").value);
+  syncLabels();
+}
+function colorFor(sim,i,mode){
+  var t;
+  if(mode==="pressure")t=Math.min(1,sim.p[i]/6000);
+  else if(mode==="density")t=Math.min(1,Math.abs(sim.rho[i]-sim.rho0)/(0.08*sim.rho0));
+  else t=Math.min(1,Math.sqrt(sim.vx[i]*sim.vx[i]+sim.vy[i]*sim.vy[i])/3.5);
+  var hue=205-205*t;
+  return "hsl("+hue+",90%,"+(45+18*t)+"%)";
+}
+function draw(){
+  var c=$("view");if(!c||!c.getContext||!state.sim)return;
+  var ctx;try{ctx=c.getContext("2d");}catch(e){return;}
+  if(!ctx)return;
+  var sim=state.sim,W=c.width,H=c.height,sx=W/sim.width,sy=H/sim.height;
+  ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle="rgba(120,180,220,.18)";ctx.lineWidth=1;
+  for(var gx=0;gx<=sim.width;gx+=0.2){ctx.beginPath();ctx.moveTo(gx*sx,0);ctx.lineTo(gx*sx,H);ctx.stroke();}
+  for(var gy=0;gy<=sim.height;gy+=0.15){ctx.beginPath();ctx.moveTo(0,H-gy*sy);ctx.lineTo(W,H-gy*sy);ctx.stroke();}
+  var mode=$("colorMode").value,rad=Math.max(2.2,sim.dx*sx*0.62);
+  for(var i=0;i<sim.n;i++){
+    ctx.fillStyle=colorFor(sim,i,mode);
+    ctx.beginPath();ctx.arc(sim.x[i]*sx,H-sim.y[i]*sy,rad,0,2*PI);ctx.fill();
+  }
+  ctx.strokeStyle="#7dd3fc";ctx.lineWidth=3;ctx.strokeRect(1.5,1.5,W-3,H-3);
+}
+function showStats(){
+  if(!state.sim)return;
+  var s=state.sim.stats();
+  $("sTime").textContent=s.time.toFixed(2)+" s";
+  $("sSteps").textContent=state.sim.steps+" 步";
+  $("sN").textContent=s.n;
+  $("sH").textContent="h = "+(state.sim.h*100).toFixed(1)+" cm";
+  $("sFront").textContent=s.front.toFixed(2)+" m";
+  $("sCom").textContent=s.comX.toFixed(2)+" m";
+  $("sVmax").textContent=s.vmax.toFixed(2);
+  $("sRho").textContent=(s.meanRhoDev*100).toFixed(1)+"%";
+  $("sKe").textContent=s.ke.toFixed(0);
+  $("sDt").textContent=(state.dt*1000).toFixed(2)+" ms";
+}
+function advance(frameSeconds){
+  var sim=state.sim;if(!sim)return;
+  var target=frameSeconds*parseFloat($("speed").value),done=0,guard=0;
+  while(done<target&&guard<34){
+    state.dt=sim.suggestedDt();
+    sim.step(state.dt);done+=state.dt;guard++;
+  }
+  draw();showStats();
+}
+var lastT=null;
+function loop(t){
+  if(state.playing){
+    var dtF=lastT===null?1/60:Math.min(0.05,(t-lastT)/1000);
+    advance(dtF);
+  }
+  lastT=t;
+  if(typeof requestAnimationFrame==="function")requestAnimationFrame(loop);
+}
+document.querySelectorAll("#layouts button").forEach(function(b){
+  b.addEventListener("click",function(){
+    state.layout=b.dataset.layout;
+    document.querySelectorAll("#layouts button").forEach(function(o){o.classList.toggle("on",o===b);});
+    reset();
+  });
+});
+$("playBtn").addEventListener("click",function(){
+  state.playing=!state.playing;
+  this.textContent=state.playing?"⏸ 暫停":"▶ 播放";
+  this.classList.toggle("on",state.playing);
+});
+$("stepBtn").addEventListener("click",function(){state.playing=false;$("playBtn").textContent="▶ 播放";advance(1/60);});
+$("resetBtn").addEventListener("click",reset);
+$("count").addEventListener("change",function(){syncLabels();reset();});
+["k","alpha","nu","grav","speed"].forEach(function(id){$(id).addEventListener("input",applyLive);});
+$("colorMode").addEventListener("change",draw);
+/* mouse stirring */
+(function(){
+  var c=$("view"),drag=null;
+  function pos(e){var r=c.getBoundingClientRect();
+    return {x:(e.clientX-r.left)/r.width*state.sim.width,
+            y:state.sim.height-(e.clientY-r.top)/r.height*state.sim.height};}
+  c.addEventListener("pointerdown",function(e){if(state.sim)drag=pos(e);});
+  c.addEventListener("pointermove",function(e){
+    if(!drag||!state.sim)return;
+    var p2=pos(e),sim=state.sim,dxv=(p2.x-drag.x)*6,dyv=(p2.y-drag.y)*6;
+    for(var i=0;i<sim.n;i++){
+      var ddx=sim.x[i]-p2.x,ddy=sim.y[i]-p2.y,d2=ddx*ddx+ddy*ddy;
+      if(d2<0.04){var wgt=1-Math.sqrt(d2)/0.2;sim.vx[i]+=dxv*wgt;sim.vy[i]+=dyv*wgt;}
+    }
+    drag=p2;
+  });
+  c.addEventListener("pointerup",function(){drag=null;});
+  c.addEventListener("pointerleave",function(){drag=null;});
+})();
+syncLabels();reset();
+if(typeof requestAnimationFrame==="function")requestAnimationFrame(loop);
+window.__app={createSPH:createSPH,kernelPoly6:kernelPoly6,kernelSpiky:kernelSpiky,
+  gradSpikyMag:gradSpikyMag,lapVisc:lapVisc,pressureEOS:pressureEOS,
+  findNeighbors:findNeighbors,buildHash:buildHash,MAX_PARTICLES:MAX_PARTICLES,
+  state:state,reset:reset,advance:advance};
+})();
+</script>
+</body>
+</html>
